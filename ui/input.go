@@ -1225,7 +1225,7 @@ func (e *engine) pointerUp(p Point, button int, canceled bool, mods Modifiers) {
 		clicks = e.pressClicks[button]
 	}
 	e.pointerTo(id, kind, p, button, clicks)
-	if !canceled && button == 0 && !e.pressTaken && (e.absRect(id).Contains(e.unpose(id, p)) || e.holdsAt(id, p)) {
+	if !canceled && button == 0 && !e.pressTaken && (e.absRect(id).Contains(e.unpose(id, p)) || e.restsAt(id, p) || e.holdsAt(id, p)) {
 		if x := e.ext[id]; x != nil && x.onClick != nil && !e.disabledIn(id, 0) && e.shown(id) {
 			e.tapped = e.byFinger
 			e.click(x, e.pressMods)
@@ -1236,6 +1236,27 @@ func (e *engine) pointerUp(p Point, button int, canceled bool, mods Modifiers) {
 		e.tips.clicked()
 	}
 	e.rehover()
+}
+
+// restsAt reports whether p is over id where its style poses it now that it
+// is not pressed, though it still shows as its press left it: one that
+// shrinks as it is pressed (s.Pressed(s.Scale(0.97))) is clicked by a press
+// at its edge, which it shrank away from.
+func (e *engine) restsAt(id nodeID, p Point) bool {
+	st := e.style(id)
+	if e.paintStyle(id) == st && !st.posed() {
+		return false // as it shows
+	}
+	r := e.absRect(id)
+	p = e.unpose(e.n(id).parent, p)
+	if m, posed := e.poseOf(id, st, r, 0, 0); posed {
+		inv, ok := m.Inverse()
+		if !ok {
+			return false
+		}
+		p.X, p.Y = inv.Point(p.X, p.Y)
+	}
+	return r.Contains(p)
 }
 
 // holdsAt reports whether p is over what id holds out of its box, as a
