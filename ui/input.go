@@ -1239,24 +1239,14 @@ func (e *engine) pointerUp(p Point, button int, canceled bool, mods Modifiers) {
 }
 
 // restsAt reports whether p is over id where its style poses it now that it
-// is not pressed, though it still shows as its press left it: one that
-// shrinks as it is pressed (s.Pressed(s.Scale(0.97))) is clicked by a press
-// at its edge, which it shrank away from.
+// is not pressed, though a pose transition still shows it as its press left
+// it: one that shrinks as it is pressed (s.Pressed(s.Scale(0.97))) is
+// clicked by a press at its edge, which it shrank away from.
 func (e *engine) restsAt(id nodeID, p Point) bool {
-	st := e.style(id)
-	if e.paintStyle(id) == st && !st.posed() {
-		return false // as it shows
+	if e.motion == nil || e.n(id).flags&flagMoving == 0 {
+		return false
 	}
-	r := e.absRect(id)
-	p = e.unpose(e.n(id).parent, p)
-	if m, posed := e.poseOf(id, st, r, 0, 0); posed {
-		inv, ok := m.Inverse()
-		if !ok {
-			return false
-		}
-		p.X, p.Y = inv.Point(p.X, p.Y)
-	}
-	return r.Contains(p)
+	return e.motion.restsAt(e, id, p)
 }
 
 // holdsAt reports whether p is over what id holds out of its box, as a
