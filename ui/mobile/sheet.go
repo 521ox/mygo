@@ -125,6 +125,18 @@ func Sheet(open *ui.Signal[bool], o SheetOptions, content func()) {
 		ds, t := detents(), tall()
 		return (t - ds[min(i, len(ds)-1)]) / t * 100
 	}
+	// hidden is how much of the panel's end is below the window, in percent
+	// of its height, where it rests or as it goes among its detents: the
+	// content ends above it. Not past the lowest detent, going away, where
+	// the content goes along.
+	hidden := ui.NewAnimated(0, settleTransition().Animation)
+	lowest := func() float32 {
+		low := float32(0)
+		for i := range detents() {
+			low = max(low, rest(i))
+		}
+		return low
+	}
 	dismiss := func() {
 		if !o.NoDismiss {
 			open.Set(false)
@@ -192,6 +204,26 @@ func Sheet(open *ui.Signal[bool], o SheetOptions, content func()) {
 						open.Set(false)
 					}
 				}
+				// It follows the finger as the panel does, and the spring
+				// to where it rests. A sheet of one detent, or one that
+				// goes away, lays out nothing for it.
+				ends := func() float32 {
+					to := rest(detent.Get())
+					if h := ui.Untrack(panel.Bounds).H; h > 0 {
+						to += d.at.Get() / h * 100
+					}
+					return max(0, min(to, lowest()))
+				}
+				hidden.Jump(ui.Untrack(func() float32 { return rest(0) }))
+				ui.Watch(ends, func(to, _ float32) {
+					switch {
+					case detent.Peek() == closed:
+					case d.dragging.Peek():
+						hidden.Jump(to)
+					default:
+						hidden.Set(to)
+					}
+				})
 				panel.Children(func() {
 					// Its color goes on a window down from its middle, past
 					// its round corners: pulled up past its last detent,
@@ -206,8 +238,9 @@ func Sheet(open *ui.Signal[bool], o SheetOptions, content func()) {
 					}
 					// Clear of the home indicator, which it reaches down under.
 					ui.Column().Style(style.Dynamic(func() style.Attr {
-						return style.Of(style.Grow(1), style.Padding(0, 0, safe.Get().Bottom, 0))
+						return style.Of(style.Grow(1), style.MinHeight(0), style.Padding(0, 0, safe.Get().Bottom, 0))
 					})).Children(content)
+					ui.Box().Style(style.NoShrink(true), style.Dynamic(func() style.Attr { return style.Height(style.Percent(hidden.Get())) }))
 				})
 			})
 		})
