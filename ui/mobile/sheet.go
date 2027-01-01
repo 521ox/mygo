@@ -125,11 +125,6 @@ func Sheet(open *ui.Signal[bool], o SheetOptions, content func()) {
 		ds, t := detents(), tall()
 		return (t - ds[min(i, len(ds)-1)]) / t * 100
 	}
-	// hidden is how much of the panel's end is below the window, in percent
-	// of its height, where it rests or as it goes among its detents: the
-	// content ends above it. Not past the lowest detent, going away, where
-	// the content goes along.
-	hidden := ui.NewAnimated(0, settleTransition().Animation)
 	lowest := func() float32 {
 		low := float32(0)
 		for i := range detents() {
@@ -204,24 +199,45 @@ func Sheet(open *ui.Signal[bool], o SheetOptions, content func()) {
 						open.Set(false)
 					}
 				}
-				// It follows the finger as the panel does, and the spring
-				// to where it rests. A sheet of one detent, or one that
-				// goes away, lays out nothing for it.
-				ends := func() float32 {
-					to := rest(detent.Get())
+				// hidden is how much of the panel's end is below the window,
+				// in percent of its height, where it rests or as it goes
+				// among its detents: the content ends above it. Not past the
+				// lowest detent, going away, where the content goes along.
+				// A sheet of one detent, or one that goes away, lays out
+				// nothing for it.
+				hidden := ui.NewAnimated(ui.Untrack(func() float32 { return rest(0) }), settleTransition().Animation)
+				type endState struct {
+					to       float32
+					dragging bool
+					closed   bool
+				}
+				ends := func() endState {
+					i := detent.Get()
+					if i == closed {
+						return endState{closed: true}
+					}
+					to := rest(i)
 					if h := ui.Untrack(panel.Bounds).H; h > 0 {
 						to += d.at.Get() / h * 100
 					}
-					return max(0, min(to, lowest()))
+					return endState{
+						to:       max(0, min(to, lowest())),
+						dragging: d.dragging.Get(),
+					}
 				}
-				hidden.Jump(ui.Untrack(func() float32 { return rest(0) }))
-				ui.Watch(ends, func(to, _ float32) {
+				ui.Watch(ends, func(e, prev endState) {
 					switch {
-					case detent.Peek() == closed:
-					case d.dragging.Peek():
-						hidden.Jump(to)
+					case e.closed:
+						hidden.Stop()
+					case e.dragging:
+						hidden.Jump(e.to)
 					default:
-						hidden.Set(to)
+						if prev.dragging {
+							// Match panel's Transition, which drops drag
+							// velocity when d.transition() switches from nil.
+							hidden.Stop()
+						}
+						hidden.Set(e.to)
 					}
 				})
 				panel.Children(func() {

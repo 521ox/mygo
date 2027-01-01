@@ -69,3 +69,107 @@ func TestSheetContentEndsInWindow(t *testing.T) {
 		t.Error("at rest, it asks for frames")
 	}
 }
+
+// Reopened while closing from a taller detent, the sheet returns to its
+// first detent with its content still ending at the window's bottom.
+func TestSheetContentReopensWhileClosing(t *testing.T) {
+	open := ui.NewSignal(true)
+	var button ui.Element
+	tt := ui.NewTester(func() {
+		Sheet(open, SheetOptions{Detents: []float32{0.6, 0.92}}, func() {
+			ui.Box().Style(style.Width(style.Fill), style.Grow(1))
+			button = ui.Box().Style(style.Height(50), style.NoShrink(true))
+		})
+	}, 400, 800)
+	defer tt.Close()
+	advance(tt, 2*time.Second)
+	swipe(tt, ui.Point{X: 200, Y: 330}, ui.Point{X: 200, Y: 74})
+	end := func() float32 { b := button.Bounds(); return b.Y + b.H }
+	if y := end(); abs(y-800) > 1 {
+		t.Fatalf("at tall detent: button ends at %v, want 800", y)
+	}
+	open.Set(false)
+	tt.Frame()
+	advance(tt, 50*time.Millisecond)
+	open.Set(true)
+	tt.Frame()
+	advance(tt, 2*time.Second)
+	if y := end(); abs(y-800) > 1 {
+		t.Errorf("reopened while closing: button ends at %v, want 800", y)
+	}
+	if tt.FrameRequested() {
+		t.Error("at rest, it asks for frames")
+	}
+}
+
+// Flung between detents without pausing before release, the content stays
+// aligned with the window's bottom on every frame as the panel settles.
+func TestSheetContentFlingFollowsPanel(t *testing.T) {
+	open := ui.NewSignal(true)
+	var button ui.Element
+	tt := ui.NewTester(func() {
+		Sheet(open, SheetOptions{Detents: []float32{0.3, 0.6, 0.92}}, func() {
+			ui.Box().Style(style.Width(style.Fill), style.Grow(1))
+			button = ui.Box().Style(style.Height(50), style.NoShrink(true))
+		})
+	}, 400, 800)
+	defer tt.Close()
+	advance(tt, 2*time.Second)
+	end := func() float32 { b := button.Bounds(); return b.Y + b.H }
+
+	fling := func(label string, from, step float32, steps int) {
+		t.Helper()
+		tt.FingerDown(ui.Point{X: 200, Y: from})
+		y := from
+		for range steps {
+			y += step
+			tt.FingerMove(ui.Point{X: 200, Y: y})
+			tt.Advance(16 * time.Millisecond)
+			tt.Frame()
+		}
+		tt.FingerUp(ui.Point{X: 200, Y: y})
+		for f := range 60 {
+			tt.Advance(16 * time.Millisecond)
+			tt.Frame()
+			if got := end(); abs(got-800) > 1 {
+				t.Errorf("%s frame %d: button ends at %v, want 800", label, f, got)
+				break
+			}
+		}
+		advance(tt, time.Second)
+	}
+
+	// Fling up from 0.3 toward 0.92, then fling down toward 0.6.
+	fling("fling up", 570, -70, 5)
+	fling("fling down", 80, 40, 4)
+	if !open.Peek() {
+		t.Error("it closed")
+	}
+	if tt.FrameRequested() {
+		t.Error("at rest, it asks for frames")
+	}
+}
+
+// A sheet with one detent lays out nothing extra while dragged.
+func TestSheetSingleDetentNoExtraLayout(t *testing.T) {
+	open := ui.NewSignal(true)
+	tt := ui.NewTester(func() {
+		Sheet(open, SheetOptions{Detents: []float32{0.5}}, func() {
+			ui.Box().Style(style.Width(style.Fill), style.Grow(1))
+		})
+	}, 400, 800)
+	defer tt.Close()
+	advance(tt, 2*time.Second)
+	tt.FingerDown(ui.Point{X: 200, Y: 450})
+	tt.FingerMove(ui.Point{X: 200, Y: 470})
+	tt.Frame()
+	before := tt.Stats()
+	tt.FingerMove(ui.Point{X: 200, Y: 550})
+	tt.Frame()
+	after := tt.Stats()
+	if d := after.Measured - before.Measured + after.Arranged - before.Arranged; d != 0 {
+		t.Errorf("single detent drag laid out %d nodes", d)
+	}
+	tt.FingerUp(ui.Point{X: 200, Y: 550})
+	advance(tt, 2*time.Second)
+}
