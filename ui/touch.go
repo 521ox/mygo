@@ -533,8 +533,9 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 		}
 		f.textDown()
 		f.catchBounces()
-		if f.fl.on {
-			// A finger stops content flinging, and taps nothing.
+		if f.fl.on && f.onFling(x, y) {
+			// A finger on content flinging stops it, and taps nothing. One
+			// beside it presses what it lands on, and the content goes on.
 			f.fl.on = false
 			t.swallow, t.caught = true, true
 			return true
@@ -1428,7 +1429,7 @@ func (f *fingers) pan(target nodeID, axes panAxes, x, y, dx, dy float32, momentu
 				return took
 			}
 			if takes(dx, dy) {
-				if dy != 0 {
+				if dy != 0 && !momentum {
 					// Scrolling a child also rules out a pull on its parent.
 					f.t.swipeTarget = 0
 				}
@@ -1495,7 +1496,7 @@ func (f *fingers) panAxis(id nodeID, axis int, d float32, momentum bool) bool {
 			went = xe.scroll.scrollY - y0
 		}
 	}
-	if axis == 1 && went != 0 {
+	if axis == 1 && went != 0 && !momentum {
 		f.t.swipeTarget = 0
 	}
 	if went != 0 && e.snap != nil {
@@ -1916,6 +1917,38 @@ func (f *fingers) flingStep(now time.Time) bool {
 		return false
 	}
 	return true
+}
+
+// onFling reports whether a finger landing at x, y is on the content that
+// flings: in its container, or for an element that handles scrolling
+// itself, on that element. What shows over the container, as a floating
+// button, is not in it.
+func (f *fingers) onFling(x, y float32) bool {
+	e, p := f.e, Point{x, y}
+	target := f.fl.target
+	if target == 0 {
+		target = f.scrollerAt(f.fl.x, f.fl.y)
+		return target == 0 || target == f.scrollerAt(x, y)
+	}
+	if e.within(e.pressHit(p), target) {
+		return true
+	}
+	// A decoration over the container lets the finger through to it,
+	// unless it is part of something else to press.
+	presses := f.pressedAt(x, y)
+	return e.within(e.scrollHit(p), target) && (presses == 0 || e.within(target, presses))
+}
+
+// scrollerAt returns the innermost element at x, y that takes what a
+// finger pans itself (pan), 0 for none.
+func (f *fingers) scrollerAt(x, y float32) nodeID {
+	e := f.e
+	for id := e.aroundDisabled(e.scrollHit(Point{x, y})); id != 0; id = e.n(id).parent {
+		if xe := e.ext[id]; xe != nil && xe.scroll.onScroll != nil && virtualList(xe) == nil {
+			return id
+		}
+	}
+	return 0
 }
 
 // longPressTarget returns the innermost element under x, y that a finger
