@@ -1,7 +1,9 @@
 package ui
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/style"
 )
@@ -195,5 +197,93 @@ func TestKeyboardDismissOnTouchPan(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A finger that scrolls the focused text itself is still at work in it: the
+// keyboard stays, and goes as the finger scrolls what is around the text.
+func TestKeyboardDismissWhileScrollingFocusedText(t *testing.T) {
+	long := strings.Repeat("A line of the rules.\n", 40)
+	for _, tc := range []struct {
+		name     string
+		text     string
+		focus    string
+		own      bool // the text area has KeyboardDismiss itself
+		from, to float32
+		keeps    bool // the focus and the keyboard
+		scrolls  bool // the text
+	}{
+		{name: "focused text", text: long, focus: "Rules", from: 120, to: 60, keeps: true, scrolls: true},
+		{name: "on past the text's end", text: strings.Repeat("A line.\n", 8), focus: "Rules", from: 150, to: -150, keeps: true, scrolls: true},
+		{name: "focused text at its top", text: long, focus: "Rules", from: 60, to: 120},
+		{name: "focused text that fits", text: "One line", focus: "Rules", from: 120, to: 60},
+		{name: "form around the text", text: long, focus: "Rules", from: 220, to: 160},
+		{name: "text without the focus", text: long, focus: "Name", from: 120, to: 60, scrolls: true},
+		{name: "text with KeyboardDismiss", text: long, focus: "Rules", own: true, from: 120, to: 60, scrolls: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withOverscroll(t, overscrollBounce)
+			rules, name := NewSignal(tc.text), NewSignal("")
+			tt := NewTester(func() {
+				ScrollView().KeyboardDismiss().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+					Column().Style(style.Width(style.Fill), style.Height(600)).Children(func() {
+						TextInput(name).Label("Name").Style(style.Width(style.Fill), style.Height(40))
+						area := TextArea(rules).Label("Rules").Style(style.Width(style.Fill), style.Height(120))
+						if tc.own {
+							area.KeyboardDismiss()
+						}
+					})
+				})
+			}, 320, 300)
+			defer tt.Close()
+
+			if err := tt.Focus(tc.focus); err != nil {
+				t.Fatal(err)
+			}
+			tt.Advance(time.Second)
+			ed := editOf(t, tt, "Rules")
+			before := ed.scrollY
+			tt.FingerDown(Point{160, tc.from})
+			step := (tc.to - tc.from) / 4
+			tt.FingerMove(Point{160, tc.from + step})
+			tt.FingerMove(Point{162, tc.from + step}) // no finger goes straight
+			for i := range 3 {
+				tt.FingerMove(Point{162, tc.from + step*float32(i+2)})
+			}
+			tt.FingerUp(Point{162, tc.to})
+			if got := tt.Focused(tc.focus) && tt.TextInputState().Active; got != tc.keeps {
+				t.Errorf("focus and keyboard stay: %v, want %v", got, tc.keeps)
+			}
+			if got := ed.scrollY > before; got != tc.scrolls {
+				t.Errorf("the text scrolls: %v (%v to %v), want %v", got, before, ed.scrollY, tc.scrolls)
+			}
+		})
+	}
+}
+
+// An editor that draws its text and scrolls it in OnScroll keeps the
+// keyboard for the scrolls it takes, as a TextArea does.
+func TestKeyboardDismissWhileScrollingFocusedClient(t *testing.T) {
+	for _, takes := range []bool{true, false} {
+		client := &readOnlyTouchClient{text: "draft"}
+		tt := NewTester(func() {
+			ScrollView().KeyboardDismiss().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				Column().Style(style.Width(style.Fill), style.Height(600)).Children(func() {
+					Box().Label("Code").TextInputClient(client).OnScroll(func(ScrollEvent) bool { return takes }).
+						Style(style.Width(style.Fill), style.Height(120))
+				})
+			})
+		}, 320, 300)
+		if err := tt.Focus("Code"); err != nil {
+			t.Fatal(err)
+		}
+		tt.FingerDown(Point{160, 100})
+		tt.FingerMove(Point{160, 80})
+		tt.FingerMove(Point{160, 60})
+		tt.FingerUp(Point{160, 60})
+		if got := tt.Focused("Code") && tt.TextInputState().Active; got != takes {
+			t.Errorf("OnScroll returns %v: focus and keyboard stay: %v", takes, got)
+		}
+		tt.Close()
 	}
 }
