@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"math"
 	"time"
 
 	"github.com/egoist/mygo/internal/platform"
@@ -36,6 +37,10 @@ type textDrag struct {
 	shown func()
 	// quiet says no edit menu shows as it lets go.
 	quiet bool
+	// floats says the keyboard moves the caret (floatCaret), and no finger
+	// on the text, and pointer where it has its pointer.
+	floats  bool
+	pointer Point
 }
 
 // take starts the drag of the line at, by a finger at p.
@@ -103,7 +108,7 @@ func (f *fingers) heldInput() (c contentClient, sel platform.TextRange, ok bool)
 // the finger is near an edge.
 func (f *fingers) dragInput(c contentClient, sel platform.TextRange) {
 	e, t, d := f.e, &f.tx, &f.tx.drag
-	view := e.uncovered(e.shownBox(t.id).Intersect(e.shownClip(t.id)))
+	view := f.heldView()
 	if d.step == nil && f.scrollInput(t.id, view) {
 		d.step = e.schedule(handleStep, func() {
 			d.step = nil
@@ -115,7 +120,7 @@ func (f *fingers) dragInput(c contentClient, sel platform.TextRange) {
 				f.magnifyHeld()
 			}
 		})
-		view = e.uncovered(e.shownBox(t.id).Intersect(e.shownClip(t.id)))
+		view = f.heldView()
 	}
 	if view.Empty() {
 		return
@@ -150,7 +155,7 @@ func (f *fingers) dragInput(c contentClient, sel platform.TextRange) {
 	case handleEnd:
 		anchor, caret = sel.Start, max(i, sel.Start+1)
 	}
-	if to := platform.NormalizeTextRange(platform.TextRange{Start: anchor, End: caret}); to != sel && c.dragSelection(anchor, caret) {
+	if to := platform.NormalizeTextRange(platform.TextRange{Start: anchor, End: caret}); to != sel && c.dragSelection(anchor, caret) && !d.floats {
 		f.haptic("selection")
 	}
 }
@@ -270,6 +275,8 @@ func (f *fingers) keepCaret() {
 		if c, sel, ok := f.heldInput(); ok {
 			c.dragSelection(sel.Start, sel.Start)
 			f.keepCaret()
+		} else {
+			f.endFloat() // the input went
 		}
 	})
 }
@@ -287,8 +294,14 @@ func (c contentClient) lineDragged() {
 // id, as it does on iOS: taking it, or held on the text. Android's caret
 // has a handle for it, and a finger held there chooses a word.
 func (f *fingers) dragsCaret(id nodeID) bool {
+	return overscrollKind == overscrollBounce && f.movesCaret(id)
+}
+
+// movesCaret reports whether the text input id has a caret to move: not a
+// password's, of which the keyboard knows no text.
+func (f *fingers) movesCaret(id nodeID) bool {
 	e := f.e
-	if overscrollKind != overscrollBounce || id == 0 || e.n(id).flags&flagTextInput == 0 || e.disabledIn(id, 0) || e.ext[id] == nil {
+	if id == 0 || e.n(id).flags&flagTextInput == 0 || e.disabledIn(id, 0) || e.ext[id] == nil {
 		return false
 	}
 	switch ed := e.ext[id].widget.(type) {
@@ -400,9 +413,84 @@ func (f *fingers) holdCaret(id nodeID, p Point) {
 // magnifyHeld shows the magnifier over what the finger holds: a handle
 // under the finger, a caret at its line.
 func (f *fingers) magnifyHeld() {
+	if f.tx.drag.floats {
+		return
+	}
 	p := f.tx.drag.at
 	if f.tx.held == handleCaret && overscrollKind != overscrollStretch {
 		p = f.tx.drag.line()
 	}
 	f.magnify(p.X, p.Y)
+}
+
+// floatCaret follows the phone's keyboard, which moves the caret of the
+// input with the focus as a trackpad does, held at its space bar on iOS:
+// by as far as its pointer goes, p being where it is, up and down the
+// lines too, and held against an edge it scrolls the text on.
+func (f *fingers) floatCaret(phase string, p Point) {
+	e, t := f.e, &f.tx
+	d := &t.drag
+	switch phase {
+	case "begin":
+		f.endFloat()
+		c, ok := f.textClient()
+		if t.held != handleNone || f.t.down || !ok || !f.movesCaret(e.focused) {
+			return
+		}
+		// It starts from the end of what is selected.
+		at := c.Selection().Range.End
+		line, _, ok := c.BoundsForRange(platform.TextRange{Start: at, End: at})
+		if !ok {
+			return
+		}
+		t.id, t.gen = e.focused, e.n(e.focused).gen
+		f.holdHandle(handleCaret)
+		mid := Point{float32(line.X), float32(line.Y + line.H/2)}
+		d.take(mid, line)
+		d.quiet, d.floats, d.pointer = true, true, p
+		f.keepCaret()
+	case "update":
+		if !d.floats {
+			return
+		}
+		c, sel, ok := f.heldInput()
+		if !ok {
+			f.endFloat()
+			return
+		}
+		// It stops at the edges, and at the first and the last line, for the
+		// way back to move it at once, however far the pointer went on.
+		to := Point{d.at.X + p.X - d.pointer.X, d.at.Y + p.Y - d.pointer.Y}
+		d.pointer = p
+		if view := f.heldView(); !view.Empty() {
+			top, bottom := view.Y, view.Y+view.H
+			_, end := c.TextForRange(platform.TextRange{Start: math.MaxInt32, End: math.MaxInt32})
+			if b, _, ok := c.BoundsForRange(platform.TextRange{}); ok {
+				top = max(top, float32(b.Y+b.H/2))
+			}
+			if b, _, ok := c.BoundsForRange(platform.TextRange{Start: end.End, End: end.End}); ok {
+				bottom = min(bottom, float32(b.Y+b.H/2))
+			}
+			to = Point{max(view.X, min(to.X, view.X+view.W)), max(top, min(to.Y, max(top, bottom)))}
+		}
+		d.at = to
+		f.dragInput(c, sel)
+	case "end":
+		f.endFloat()
+	}
+}
+
+// endFloat leaves the caret where the keyboard moved it (floatCaret).
+func (f *fingers) endFloat() {
+	if f.tx.drag.floats {
+		f.tx.drag.floats = false
+		f.releaseHandle()
+	}
+}
+
+// heldView returns what shows of the input whose handle a finger holds, in
+// the content, clear of the system's bars and the keyboard.
+func (f *fingers) heldView() Rect {
+	e, id := f.e, f.tx.id
+	return e.uncovered(e.shownBox(id).Intersect(e.shownClip(id)))
 }
