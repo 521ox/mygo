@@ -20,8 +20,8 @@ type pacer struct {
 	// timing is set while a timer of the drawings marks one to paint
 	// again: the frame it asks for is one the lower rate is for.
 	timing bool
-	// dragged is set once a frame is asked for during a press, as one that
-	// drags does with each move.
+	// dragged is set once a frame is asked for during a press, scroll bar
+	// drag, or value drag, as one that moves with each pointer move.
 	dragged bool
 }
 
@@ -72,7 +72,7 @@ func (p *Painter) AnimationFrameRate(fps float32) {
 		e.afterFrame(func() { e.pace(pc) })
 		e.unpace = func() {
 			if !pc.timing {
-				pc.dragged = e.pressed != 0
+				pc.dragged = e.pressed != 0 || e.barDrag.id != 0 || e.gesture != nil && e.gesture.dragging()
 				e.tellRate(pc, 0)
 			}
 		}
