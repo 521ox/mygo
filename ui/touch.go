@@ -420,6 +420,10 @@ func (e *engine) enableTouch() {
 func newFingers(e *engine) toucher {
 	f := &fingers{e: e, over: map[nodeID]*overState{}}
 	e.on(platform.SurfaceScrollToTop, func(platform.SurfaceEvent) bool { f.scrollToTop(); return false })
+	e.on(platform.SurfaceFloatCaret, func(ev platform.SurfaceEvent) bool {
+		f.floatCaret(ev.Text, Point{float32(ev.X), float32(ev.Y)})
+		return false
+	})
 	e.on(platform.SurfaceScrollsAt, func(ev platform.SurfaceEvent) bool {
 		return f.takesVerticalDrag(float32(ev.X), float32(ev.Y), float32(ev.DY))
 	})
@@ -520,6 +524,7 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 	x, y := float32(ev.X), float32(ev.Y)
 	switch ev.Kind {
 	case platform.PointerDown:
+		f.endFloat()
 		f.stopTimers()
 		*t = touchPan{down: true, x0: x, y0: y, lx: x, ly: y, aimX: t.aimX, aimY: t.aimY}
 		t.sample(f.now(), ev.TouchTime, x, y)
@@ -1775,7 +1780,7 @@ func (f *fingers) tick(now time.Time) bool {
 	if f.back != nil && f.back.moving() {
 		moving = true
 	}
-	if f.t.down && (f.t.edge || f.t.panning || f.tx.held != handleNone) {
+	if f.tx.drag.floats || f.t.down && (f.t.edge || f.t.panning || f.tx.held != handleNone) {
 		moving = true
 	}
 	if dt > 0 {

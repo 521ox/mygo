@@ -179,7 +179,8 @@ magnifier, drawn as each system's. Holding a word chooses it too, but on iOS in
 a text to edit: there the caret goes where the finger is and follows it, and a
 finger that lands on the caret drags it at once. A handle or the caret held near
 an edge scrolls the text, and what the text is in. Tapping the caret shows the
-menu too.
+menu too. On iOS the keyboard moves the caret as well, held at its space bar: it
+is a trackpad then, in inputs and editors alike, but for passwords.
 
 ## Widgets of phones
 
