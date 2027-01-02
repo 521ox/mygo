@@ -2,6 +2,7 @@ package ui
 
 import (
 	"bytes"
+	"fmt"
 	"image"
 	"testing"
 	"time"
@@ -245,6 +246,56 @@ func TestAnimationFrameRateWheelGlide(t *testing.T) {
 	tt.Advance(250 * time.Millisecond)
 	if tt.h.frameRate != 5 {
 		t.Errorf("after the glide: told the surface %v frames a second, want 5 again", tt.h.frameRate)
+	}
+}
+
+// A press that drags an element moves it at the display's rate all the
+// while, as a scroll does, though a drawing beside it paints at a low
+// rate, which it is told again once the pointer holds still or lets go.
+func TestAnimationFrameRateDrag(t *testing.T) {
+	for _, touch := range []bool{false, true} {
+		t.Run(fmt.Sprintf("touch=%t", touch), func(t *testing.T) {
+			tt := NewTester(func() {
+				x := NewAnimated(0, Animation{})
+				Box().Style(style.Width(16), style.Height(16)).Draw(func(p *Painter, r Rect) { p.AnimationFrameRate(30) })
+				Box().Style(style.Width(200), style.Height(200), LivePose(AnimatedPose{X: x})).OnPointer(func(ev PointerEvent) { x.Jump(ev.X) })
+			}, 400, 400)
+			defer tt.Close()
+			tt.h.hz = 120
+			const refresh = time.Second / 120
+			x := 50.0
+			send := func(kind platform.SurfaceEventKind) {
+				ev := platform.SurfaceEvent{Kind: kind, X: x, Y: 100, Clicks: 1, Touch: touch}
+				if touch {
+					ev.Pointer = platform.PointerTouch
+				}
+				tt.e.event(ev)
+			}
+			paced := func(when string) {
+				t.Helper()
+				tt.Advance(100 * time.Millisecond)
+				if tt.h.frameRate != 30 {
+					t.Errorf("%s: told the surface %v frames a second, want 30", when, tt.h.frameRate)
+				}
+			}
+			tt.e.markAll(dirtyPaint)
+			tt.Frame()
+			paced("before the press")
+			send(platform.PointerDown)
+			for i := range 24 {
+				x += 3
+				send(platform.PointerMove)
+				if tt.Advance(refresh); tt.h.frameRate != 0 {
+					t.Errorf("after frame %d of the drag: told the surface %v frames a second, want the display's (0)", i, tt.h.frameRate)
+				}
+			}
+			paced("held still")
+			x += 3
+			send(platform.PointerMove)
+			tt.Advance(refresh)
+			send(platform.PointerUp)
+			paced("let go")
+		})
 	}
 }
 
