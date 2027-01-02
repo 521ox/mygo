@@ -218,7 +218,8 @@ func (el Element) AlwaysBounce() Element {
 }
 
 // KeyboardDismiss clears focus and dismisses the software keyboard when a
-// finger begins panning inside the element.
+// finger begins panning inside the element. A finger that scrolls the text
+// of the focused input keeps it, unless the input itself has KeyboardDismiss.
 func (el Element) KeyboardDismiss() Element {
 	if id := el.node(); id != 0 {
 		el.c.e.touchOf(id).keyboardDismiss = true
@@ -357,6 +358,10 @@ type touchPan struct {
 	target   nodeID
 	scroller nodeID
 	axes     panAxes
+	// dismisses says the pan began in the focused text, which scrolls
+	// itself: its first move dismisses the keyboard (KeyboardDismiss)
+	// unless the text takes it.
+	dismisses bool
 	// swipeTarget is the Android pull to refresh at its top when the
 	// finger landed, until the finger scrolls the content.
 	swipeTarget nodeID
@@ -398,9 +403,12 @@ type fling struct {
 	targetGen   uint32
 	scroller    nodeID
 	scrollerGen uint32
-	x, y        float32
-	vx, vy      float32 // DIPs a second
-	at          time.Time
+	// dismisses carries touchPan.dismisses into a single-move flick so its
+	// first momentum step dismisses the keyboard unless the focused text takes it.
+	dismisses bool
+	x, y      float32
+	vx, vy    float32 // DIPs a second
+	at        time.Time
 	// spline is each axis's way along OverScroller's spline from at, on
 	// Android; iOS's flings decay instead.
 	spline [2]splineAxis
@@ -682,7 +690,11 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 				f.cancelPress()
 			}
 			t.target, t.axes = f.panTarget(t.x0, t.y0, axis)
-			f.dismissKeyboardOnPan(t.x0, t.y0)
+			keep, deferDismiss := f.focusedScroll(t.x0, t.y0, t.target)
+			t.dismisses = deferDismiss
+			if !keep && !deferDismiss {
+				f.dismissKeyboard(t.x0, t.y0)
+			}
 			// From where it went down, past the slop: the content does
 			// not jump.
 			t.lx, t.ly = x, y
@@ -691,6 +703,14 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 		t.lx, t.ly = x, y
 		t.sample(f.now(), ev.TouchTime, x, y)
 		f.pan(t.target, t.axes, t.x0, t.y0, dx, dy, false)
+		if t.dismisses {
+			if t.scroller != 0 && e.focused != 0 && e.within(t.scroller, e.focused) {
+				t.dismisses = false
+			} else if t.axes&panX != 0 && dx != 0 || t.axes&panY != 0 && dy != 0 {
+				t.dismisses = false
+				f.dismissKeyboard(t.x0, t.y0)
+			}
+		}
 		return true
 	case platform.PointerUp, platform.PointerCancel:
 		if !t.down {
@@ -799,19 +819,23 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 		} else if vx, vy, ok := flingSpeed(vx, vy, e.touchCfg); ok {
 			// Reduce motion keeps the fling: momentum the user threw is
 			// no decoration, as UIKit's and Android's lists fling on.
-			fl := fling{on: true, target: was.target, x: was.x0, y: was.y0, vx: vx, vy: vy, at: f.now()}
+			fl := fling{on: true, target: was.target, dismisses: was.dismisses, x: was.x0, y: was.y0, vx: vx, vy: vy, at: f.now()}
 			if was.target != 0 && int(was.target) < len(e.nodes) {
 				fl.targetGen = e.n(was.target).gen
 			} else if was.scroller != 0 && int(was.scroller) < len(e.nodes) && e.n(was.scroller).flags&flagRemoved == 0 {
 				fl.scroller, fl.scrollerGen = was.scroller, e.n(was.scroller).gen
 			}
 			f.fl = fl
+			was.dismisses = false
 			if overscrollKind == overscrollStretch {
 				f.fl.spline = [2]splineAxis{androidSpline(vx, e.scale), androidSpline(vy, e.scale)}
 			}
 			f.stepAt = f.now()
 			e.fingersMove = true
 			e.wake()
+		}
+		if was.dismisses {
+			f.dismissKeyboard(was.x0, was.y0)
 		}
 		return true
 	}
@@ -1025,7 +1049,47 @@ func (f *fingers) scrollsAlong(id nodeID) (v, h bool) {
 	return v, h
 }
 
-func (f *fingers) dismissKeyboardOnPan(x, y float32) {
+// focusedScroll reports whether a pan starting at x, y and locked to target
+// belongs to the focused text input's own scrolling: keep says target itself
+// scrolls the input (as a richtext.Editor's List or a scrollable
+// TextInputClient), and deferDismiss says an element in the input hears
+// scrolls in OnScroll (as a TextArea or code editor), so only its answer to
+// a move tells whether the text scrolls or what is around it. Neither holds
+// if the input itself (or a descendant under the finger) has KeyboardDismiss.
+func (f *fingers) focusedScroll(x, y float32, target nodeID) (keep, deferDismiss bool) {
+	e := f.e
+	if e.focused == 0 || e.n(e.focused).flags&flagTextInput == 0 {
+		return false, false
+	}
+	hit := e.aroundDisabled(e.deepHit(Point{x, y}))
+	if !e.within(hit, e.focused) {
+		return false, false
+	}
+	for id := hit; id != 0; id = e.n(id).parent {
+		if xe := e.ext[id]; xe != nil && xe.more.touch != nil && xe.more.touch.keyboardDismiss {
+			return false, false
+		}
+		if id == e.focused {
+			break
+		}
+	}
+	if target != 0 && e.within(target, e.focused) {
+		return true, false
+	}
+	for id := e.aroundDisabled(e.scrollHit(Point{x, y})); id != 0 && id != target; id = e.n(id).parent {
+		if xe := e.ext[id]; xe != nil && xe.scroll.onScroll != nil && virtualList(xe) == nil {
+			return false, e.within(id, e.focused)
+		}
+		if id == e.focused {
+			break
+		}
+	}
+	return false, false
+}
+
+// dismissKeyboard clears the focus if what is at x, y is in an element with
+// KeyboardDismiss.
+func (f *fingers) dismissKeyboard(x, y float32) {
 	e := f.e
 	if e.focused == 0 && e.textInput == 0 {
 		return
@@ -1450,6 +1514,8 @@ func (f *fingers) pan(target nodeID, axes panAxes, x, y, dx, dy float32, momentu
 						// Scrolling a child also rules out a pull on its parent.
 						f.t.swipeTarget = 0
 					}
+				} else if f.fl.dismisses && e.focused != 0 && e.within(id, e.focused) {
+					f.fl.dismisses = false
 				}
 				if sx != 0 || sy != 0 {
 					takes(sx, sy)
@@ -1877,6 +1943,10 @@ func (f *fingers) flingStep(now time.Time) bool {
 	}
 	if !f.flingAlive() {
 		fl.on = false
+		if fl.dismisses {
+			fl.dismisses = false
+			f.dismissKeyboard(fl.x, fl.y)
+		}
 		return false
 	}
 	var dx, dy float32
@@ -1885,6 +1955,10 @@ func (f *fingers) flingStep(now time.Time) bool {
 		dx, dy, ends = fl.splineStep(now)
 		if dx == 0 && dy == 0 {
 			fl.on = !ends
+			if !fl.on && fl.dismisses {
+				fl.dismisses = false
+				f.dismissKeyboard(fl.x, fl.y)
+			}
 			return fl.on
 		}
 	} else {
@@ -1913,7 +1987,12 @@ func (f *fingers) flingStep(now time.Time) bool {
 	if dy != 0 {
 		axes |= panY
 	}
-	if !f.pan(fl.target, axes, fl.x, fl.y, dx, dy, true) {
+	moved := f.pan(fl.target, axes, fl.x, fl.y, dx, dy, true)
+	if fl.dismisses {
+		fl.dismisses = false
+		f.dismissKeyboard(fl.x, fl.y)
+	}
+	if !moved {
 		fl.on = false
 		if fl.target != 0 && !f.e.reduceMotion {
 			vx, vy := float32(0), float32(0)

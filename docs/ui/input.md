@@ -428,7 +428,9 @@ On touchscreens (Windows, Linux, browsers, iOS and Android):
   container, calling `fn` when pulled past the threshold while
   `refreshing` (`*ui.Signal[bool]`) tracks completion.
 - `Element.KeyboardDismiss()` clears focus and dismisses the software
-  keyboard when a finger begins panning inside the element.
+  keyboard when a finger begins panning inside the element. A finger that
+  scrolls the text of the focused input, as a long `TextArea` in a form,
+  keeps the keyboard, unless the input itself has `KeyboardDismiss`.
 
 ## Dropped files
 
