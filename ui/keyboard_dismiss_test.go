@@ -287,3 +287,141 @@ func TestKeyboardDismissWhileScrollingFocusedClient(t *testing.T) {
 		tt.Close()
 	}
 }
+
+// A focused text input that is itself a scroll container or virtual List
+// (as richtext.Editor is) locks the pan as target: scrolling it keeps the
+// keyboard, while panning when it fits or when it has KeyboardDismiss itself
+// dismisses the keyboard.
+func TestKeyboardDismissWhileScrollingFocusedContainer(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		list     bool // virtual List (like richtext.Editor) vs ScrollView
+		overflow bool
+		own      bool
+		keeps    bool
+	}{
+		{name: "list overflows", list: true, overflow: true, keeps: true},
+		{name: "list fits", list: true, overflow: false, keeps: false},
+		{name: "list with KeyboardDismiss", list: true, overflow: true, own: true, keeps: false},
+		{name: "scrollview overflows", list: false, overflow: true, keeps: true},
+		{name: "scrollview fits", list: false, overflow: false, keeps: false},
+		{name: "scrollview with KeyboardDismiss", list: false, overflow: true, own: true, keeps: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withOverscroll(t, overscrollBounce)
+			client := &readOnlyTouchClient{text: "draft"}
+			rows := make([]int, 2)
+			if tc.overflow {
+				rows = make([]int, 30)
+			}
+			for i := range rows {
+				rows[i] = i
+			}
+			items := NewSignalFunc(rows, func(a, b []int) bool { return false })
+			tt := NewTester(func() {
+				ScrollView().KeyboardDismiss().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+					Column().Style(style.Width(style.Fill), style.Height(600)).Children(func() {
+						var el Element
+						if tc.list {
+							el = List(items, func(i int) int { return i }, func(i int, _ ListRow) {
+								Text("Line").Style(style.Height(24))
+							}).Element
+						} else {
+							h := float32(40)
+							if tc.overflow {
+								h = 400
+							}
+							el = ScrollView().Children(func() {
+								Box().Style(style.Width(style.Fill), style.Height(h))
+							})
+						}
+						el.Label("Rich").TextInputClient(client).Style(style.Width(style.Fill), style.Height(120))
+						if tc.own {
+							el.KeyboardDismiss()
+						}
+					})
+				})
+			}, 320, 300)
+			defer tt.Close()
+
+			if err := tt.Focus("Rich"); err != nil {
+				t.Fatal(err)
+			}
+			tt.FingerDown(Point{160, 100})
+			tt.FingerMove(Point{160, 80})
+			tt.FingerMove(Point{160, 60})
+			tt.FingerUp(Point{160, 60})
+			if got := tt.Focused("Rich") && tt.TextInputState().Active; got != tc.keeps {
+				t.Errorf("focus and keyboard stay: %v, want %v", got, tc.keeps)
+			}
+		})
+	}
+}
+
+// A single-move pan or flick past touch slop starting on a focused input
+// dismisses the keyboard when the input does not scroll (single-line TextInput
+// or short TextArea), and keeps it when a flick flings a long TextArea.
+func TestKeyboardDismissSingleMovePanOnFocusedInput(t *testing.T) {
+	long := strings.Repeat("A line of text.\n", 40)
+	for _, tc := range []struct {
+		name  string
+		kind  string // "input", "short-area", "long-area"
+		flick bool
+		keeps bool
+	}{
+		{name: "single-line TextInput slow", kind: "input", flick: false, keeps: false},
+		{name: "single-line TextInput flick", kind: "input", flick: true, keeps: false},
+		{name: "short TextArea slow", kind: "short-area", flick: false, keeps: false},
+		{name: "short TextArea flick", kind: "short-area", flick: true, keeps: false},
+		{name: "long TextArea flick", kind: "long-area", flick: true, keeps: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withOverscroll(t, overscrollBounce)
+			val := NewSignal("One line")
+			if tc.kind == "long-area" {
+				val.Set(long)
+			}
+			outer := NewScrollState()
+			tt := NewTester(func() {
+				ScrollView().TrackScroll(outer).KeyboardDismiss().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+					Column().Style(style.Width(style.Fill), style.Height(800)).Children(func() {
+						if tc.kind == "input" {
+							TextInput(val).Label("Field").Style(style.Width(style.Fill), style.Height(120))
+						} else {
+							TextArea(val).Label("Field").Style(style.Width(style.Fill), style.Height(120))
+						}
+					})
+				})
+			}, 320, 300)
+			defer tt.Close()
+
+			if err := tt.Focus("Field"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Advance(time.Second)
+			tt.FingerDown(Point{160, 100})
+			if !tc.flick {
+				// Exceed touchHorizon without triggering longPressDelay so
+				// lifting starts no fling.
+				tt.Advance(200 * time.Millisecond)
+			} else {
+				tt.Advance(16 * time.Millisecond)
+			}
+			tt.FingerMove(Point{160, 40})
+			tt.FingerUp(Point{160, 40})
+			for range 10 {
+				tt.Advance(16 * time.Millisecond)
+			}
+			if got := tt.Focused("Field") && tt.TextInputState().Active; got != tc.keeps {
+				t.Errorf("focus and keyboard stay: %v, want %v (outer scrollY=%v)", got, tc.keeps, outer.Y())
+			}
+			if tc.kind == "long-area" {
+				if ed := editOf(t, tt, "Field"); ed.scrollY <= 0 {
+					t.Errorf("long TextArea did not fling: scrollY=%v", ed.scrollY)
+				}
+			} else if tc.flick && outer.Y() <= 0 {
+				t.Errorf("outer ScrollView did not fling: scrollY=%v", outer.Y())
+			}
+		})
+	}
+}
