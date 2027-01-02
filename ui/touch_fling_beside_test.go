@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/style"
 )
 
@@ -196,5 +197,131 @@ func TestTapBesideFlingInside(t *testing.T) {
 	tt.Advance(100 * time.Millisecond)
 	if y, _ := scrollOf(tt, list); y0 == 0 || y != y0 || chips != 0 {
 		t.Errorf("on the row as the list flings: %d chips tapped, the list at %v from %v", chips, y, y0)
+	}
+}
+
+// TestTapBesideFlingOnScroll: a finger beside or on a floating button over
+// an element that handles scrolling itself (OnScroll) presses it and lets
+// the fling go on; a finger on the element itself stops it.
+func TestTapBesideFlingOnScroll(t *testing.T) {
+	withOverscroll(t, overscrollBounce)
+	var scrolled float32
+	back, floated, inside := 0, 0, 0
+	tt := NewTester(func() {
+		Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			Button("Back").OnClick(func() { back++ }).Style(style.Height(50), style.NoShrink(true))
+			Box().Style(style.Position(style.Relative), style.Width(300), style.Height(300), style.NoShrink(true)).Children(func() {
+				Box().Style(style.Width(style.Fill), style.Height(style.Fill)).OnScroll(func(ev ScrollEvent) bool {
+					scrolled += ev.DY
+					return true
+				}).Children(func() {
+					Button("Inside").OnClick(func() { inside++ }).Style(style.Width(100), style.Height(100))
+				})
+				Button("Up").OnClick(func() { floated++ }).Style(style.Position(style.Absolute), style.Right(10), style.Bottom(10), style.Width(50), style.Height(50))
+			})
+		})
+	}, 300, 400)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+	fl := &flingList{tt: tt}
+	fl.fling(t)
+	if tt.e.touch.(*fingers).fl.target != 0 {
+		t.Fatalf("expected OnScroll fling with target 0, got %d", tt.e.touch.(*fingers).fl.target)
+	}
+
+	before := scrolled
+	fl.tap(Point{100, 25})
+	tt.Advance(50 * time.Millisecond)
+	if back != 1 || scrolled <= before {
+		t.Errorf("button above OnScroll: back=%d, scrolled=%v from %v", back, scrolled, before)
+	}
+
+	before = scrolled
+	fl.tap(Point{265, 315})
+	tt.Advance(50 * time.Millisecond)
+	if floated != 1 || scrolled <= before {
+		t.Errorf("floating button over OnScroll: floated=%d, scrolled=%v from %v", floated, scrolled, before)
+	}
+
+	fl.tap(Point{100, 100})
+	at := scrolled
+	tt.Advance(100 * time.Millisecond)
+	if inside != 0 || scrolled != at || tt.e.touch.(*fingers).fl.on {
+		t.Errorf("finger on OnScroll: inside=%d, scrolled=%v from %v, flinging=%v", inside, scrolled, at, tt.e.touch.(*fingers).fl.on)
+	}
+
+	// Replacing a flinging OnScroll element with a fresh one at the same
+	// place ends the fling rather than scrolling the new element.
+	page := NewSignal(0)
+	var nextScrolled float32
+	tt2 := NewTester(func() {
+		Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			Button("Back").OnClick(func() { page.Set(1) }).Style(style.Height(50), style.NoShrink(true))
+			Dynamic(func() {
+				p := page.Get()
+				Box().Style(style.Width(300), style.Height(300), style.NoShrink(true)).OnScroll(func(ev ScrollEvent) bool {
+					if p == 1 {
+						nextScrolled += ev.DY
+					}
+					return true
+				})
+			})
+		})
+	}, 300, 400)
+	t.Cleanup(tt2.Close)
+	tt2.Frame()
+	fl2 := &flingList{tt: tt2}
+	fl2.fling(t)
+	fl2.tap(Point{100, 25})
+	tt2.Advance(200 * time.Millisecond)
+	if nextScrolled != 0 || tt2.e.touch.(*fingers).fl.on {
+		t.Errorf("replaced OnScroll element inherited fling: scrolled=%v, flinging=%v", nextScrolled, tt2.e.touch.(*fingers).fl.on)
+	}
+}
+
+// TestTapBesideFlingRecycledID: removing a flinging ScrollView and reusing
+// its nodeID slot before the next timed tick must not pass the old fling to
+// the new ScrollView.
+func TestTapBesideFlingRecycledID(t *testing.T) {
+	for _, kind := range []overscroll{overscrollBounce, overscrollStretch} {
+		withOverscroll(t, kind)
+		page := NewSignal(0)
+		var sv Element
+		tt := NewTester(func() {
+			Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				Button("Close").OnClick(func() { page.Set(1) }).Style(style.Height(50), style.NoShrink(true))
+				Dynamic(func() {
+					switch page.Get() {
+					case 0, 2:
+						sv = ScrollView().Style(style.Width(300), style.Height(300)).Children(func() {
+							Box().Style(style.Height(9000), style.NoShrink(true))
+						})
+					}
+				})
+			})
+		}, 300, 400)
+		t.Cleanup(tt.Close)
+		tt.Frame()
+		f := &flingList{tt: tt, sv: sv}
+		f.fling(t)
+		oldID := sv.id
+		// Tap Close: removes sv; a frame too soon after the last fling step
+		// (as in TestTouchFlingSurvivesFrameTooSoon) recycles oldID before
+		// the next timed step.
+		tt.FingerDown(Point{100, 25})
+		tt.Advance(50 * time.Millisecond)
+		tt.e.event(platform.SurfaceEvent{Kind: platform.PointerUp, X: 100, Y: 25, Clicks: 1, Touch: true, Pointer: platform.PointerTouch})
+		tt.e.event(platform.SurfaceEvent{Kind: platform.PointerLeave, Touch: true})
+		tt.frameAt(tt.now.Add(time.Nanosecond))
+		// Mount a fresh ScrollView before the next timed tick; it reuses oldID.
+		page.Set(2)
+		tt.frameAt(tt.now.Add(time.Nanosecond))
+		if sv.id != oldID {
+			t.Fatalf("%v: expected slot reuse: new sv id %d, old %d", kind, sv.id, oldID)
+		}
+		tt.Advance(200 * time.Millisecond)
+		if y, _ := scrollOf(tt, sv); y != 0 || tt.e.touch.(*fingers).fl.on {
+			t.Errorf("%v: new ScrollView (id=%d, old=%d) inherited fling to %v (flinging=%v)", kind, sv.id, oldID, y, tt.e.touch.(*fingers).fl.on)
+		}
 	}
 }
