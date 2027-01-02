@@ -218,7 +218,8 @@ func (el Element) AlwaysBounce() Element {
 }
 
 // KeyboardDismiss clears focus and dismisses the software keyboard when a
-// finger begins panning inside the element.
+// finger begins panning inside the element. A finger that scrolls the text
+// of the focused input keeps it, unless the input itself has KeyboardDismiss.
 func (el Element) KeyboardDismiss() Element {
 	if id := el.node(); id != 0 {
 		el.c.e.touchOf(id).keyboardDismiss = true
@@ -360,6 +361,10 @@ type touchPan struct {
 	target   nodeID
 	scroller nodeID
 	axes     panAxes
+	// dismisses says the pan began in the focused text, which scrolls
+	// itself: its first move dismisses the keyboard (KeyboardDismiss)
+	// unless the text takes it.
+	dismisses bool
 	// swipeTarget is the Android pull to refresh at its top when the
 	// finger landed, until the finger scrolls the content.
 	swipeTarget nodeID
@@ -698,7 +703,9 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 				f.cancelPress()
 			}
 			t.target, t.axes = f.panTarget(t.x0, t.y0, axis)
-			f.dismissKeyboardOnPan(t.x0, t.y0)
+			if t.dismisses = f.inFocusedScroller(t.x0, t.y0); !t.dismisses {
+				f.dismissKeyboard(t.x0, t.y0)
+			}
 			// From where it went down, past the slop: the content does
 			// not jump.
 			t.lx, t.ly = x, y
@@ -707,6 +714,12 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 		t.lx, t.ly = x, y
 		t.sample(f.now(), ev.TouchTime, x, y)
 		f.pan(t.target, t.axes, t.x0, t.y0, dx, dy, false)
+		if t.dismisses && (t.axes&panX != 0 && dx != 0 || t.axes&panY != 0 && dy != 0) {
+			t.dismisses = false
+			if t.scroller != e.focused {
+				f.dismissKeyboard(t.x0, t.y0)
+			}
+		}
 		return true
 	case platform.PointerUp, platform.PointerCancel:
 		if !t.down {
@@ -1041,7 +1054,19 @@ func (f *fingers) scrollsAlong(id nodeID) (v, h bool) {
 	return v, h
 }
 
-func (f *fingers) dismissKeyboardOnPan(x, y float32) {
+// inFocusedScroller reports whether x, y is in the focused text input and
+// it hears scrolls, as a TextArea: only its answer to one tells whether the
+// text scrolls, or what is around it.
+func (f *fingers) inFocusedScroller(x, y float32) bool {
+	e := f.e
+	xe := e.ext[e.focused]
+	return e.focused != 0 && e.n(e.focused).flags&flagTextInput != 0 && xe != nil && xe.scroll.onScroll != nil &&
+		(xe.more.touch == nil || !xe.more.touch.keyboardDismiss) && e.within(e.deepHit(Point{x, y}), e.focused)
+}
+
+// dismissKeyboard clears the focus if what is at x, y is in an element with
+// KeyboardDismiss.
+func (f *fingers) dismissKeyboard(x, y float32) {
 	e := f.e
 	if e.focused == 0 && e.textInput == 0 {
 		return
